@@ -1,0 +1,5 @@
+theme:
+  activeBorderColor: ['#00D9FF', bold]
+  inactiveBorderColor: ['#3A6186']
+  selectedLineBgColor: ['#063049']
+  optionsTextColor: ['#5CB8FF']

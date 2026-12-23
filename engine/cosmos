@@ -1,0 +1,167 @@
+#!/bin/bash
+# Cosmos control.
+set -euo pipefail
+
+unit=cosmos-wallpaper.service
+state="$HOME/.local/state/omarchy/current"
+config="${COSMOS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/cosmos/cosmos.conf}"
+status="${XDG_RUNTIME_DIR:-/run/user/$UID}/cosmos/status"
+
+die() { echo "cosmos: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'TXT'
+usage: cosmos <command>
+
+  magnetar | blackhole | helix | sombrero | text
+                             pick a scene, or the background with just the omarchy text
+  next                       next scene
+  quality eco|high|static    economical (default), more frames, or a still image
+  opacity <active> [inactive]  window transparency, 0.3 to 1 (e.g. cosmos opacity 0.85 0.78)
+  windows [opaque|transparent|glassy]  Omarchy window mode
+  apps on|off                lazygit, lazydocker, cliamp and htop colors
+  set <key> <value>          change a setting (e.g. cosmos set rotation_period 180)
+  config                     open the config file in $EDITOR
+  event                      trigger a stellar activity event now
+  status                     engine state
+  measure [seconds]          measure real CPU, RAM, GPU and VRAM of the current scene, at each quality
+  bench [1920x1080]          cost of each scene on this GPU
+  restart | logs             service
+TXT
+}
+
+set_key() {
+  local key="$1" value="$2" tmp
+  [[ $key =~ ^[a-z_]+$ && $value =~ ^[A-Za-z0-9.]+$ ]] || die "invalid value: $key = $value"
+  mkdir -p "$(dirname "$config")"
+  [[ -f $config ]] || : >"$config"
+  # A config from an older version may lack the new keys: the reference list counts too.
+  cat "$config" "$HOME/.local/share/cosmos/cosmos.conf.default" 2>/dev/null | grep -qE "^#?[[:space:]]*${key}[[:space:]]*=" || [[ $key == quality ]] ||
+    die "unknown key: $key (see $config)"
+  tmp=$(mktemp "$config.XXXXXX")
+  # Replace only the value of the first occurrence and keep the comment beside it.
+  awk -v k="$key" -v v="$value" '
+    !done && $0 ~ "^#?[ \t]*" k "[ \t]*=" {
+      c = ""; rest = substr($0, index($0, "=") + 1)
+      if (match(rest, /[ \t]*#.*/)) c = substr(rest, RSTART)
+      print k " = " v c; done = 1; next
+    }
+    { print }
+    END { if (!done) print k " = " v }' "$config" >"$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$config"
+}
+
+# window_* keys are read by the theme's hyprland.lua, so they need a reload.
+reload_hyprland() {
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null; then hyprctl reload >/dev/null || true; fi
+}
+
+valid_opacity() { [[ $1 =~ ^(1|1\.0+|0?\.[0-9]+)$ ]] && awk -v v="$1" 'BEGIN { exit !(v >= 0.3 && v <= 1) }'; }
+
+opacity() {
+  local active="${1:-}" inactive="${2:-}"
+  if [[ -z $active ]]; then
+    grep -E '^#?window_' "$config" || true
+    echo "mode: $(omarchy-hyprland-window-transparency 2>/dev/null || echo '?')"
+    return
+  fi
+  [[ -n $inactive ]] || inactive=$(awk -v a="$active" 'BEGIN { v = a >= 1 ? 1 : a - 0.06; printf "%.2f", v < 0.3 ? 0.3 : v }')
+  valid_opacity "$active" && valid_opacity "$inactive" || die "use values from 0.3 to 1"
+  [[ -f $state/theme/hyprland.lua ]] && grep -q window_opacity "$state/theme/hyprland.lua" ||
+    die "the active theme does not support this setting. It works with Cosmos installed by install.sh"
+  set_key window_opacity "$active"
+  set_key window_opacity_inactive "$inactive"
+  # Opaque and Glassy override the theme: switch back to the mode that honors the values.
+  if [[ $(omarchy-hyprland-window-transparency 2>/dev/null) =~ ^(opaque|glassy)$ ]]; then
+    omarchy-hyprland-window-transparency transparent
+  else
+    reload_hyprland
+  fi
+}
+
+# With the engine the file is N-scene-live.webp; without it, N-scene.webp with the native loop.
+choose() {
+  local file
+  [[ $(cat "$state/theme.name" 2>/dev/null) == "cosmos" ]] || die "the active theme is not Cosmos; run: omarchy theme set cosmos"
+  for file in "$state/theme/backgrounds/"[0-9]-"$1"{-live,}.webp; do
+    if [[ -f $file ]]; then omarchy-theme-bg-set "$file"; return; fi
+  done
+  die "background not found: $1"
+}
+
+render_pid() { pgrep -u "$UID" -f '^cosmos-render --run' | head -1 || true; }
+
+# One measurement line: process CPU, proportional memory, GPU and power.
+sample() {
+  local label="$1" secs="$2" pid ticks t0=0 t1=0 cpu="0.0" pss="0" sm="-" fb="-" gpu="-"
+  sleep 4
+  pid=$(render_pid)
+  ticks=$(getconf CLK_TCK)
+  [[ -z $pid ]] || t0=$(awk '{print $14 + $15}' "/proc/$pid/stat")
+  if command -v nvidia-smi >/dev/null; then
+    if [[ -n $pid ]]; then
+      read -r sm fb < <(nvidia-smi pmon -c "$secs" -s um 2>/dev/null | awk -v p="$pid" '
+        /^# gpu/ { for (i = 2; i <= NF; i++) h[$i] = i - 1 }
+        $2 == p { if ($h["sm"] != "-") s += $h["sm"]; if ($h["fb"] != "-" && $h["fb"] > f) f = $h["fb"]; n++ }
+        END { printf "%s %s\n", n ? sprintf("%.1f%%", s / n) : "-", f ? f " MiB" : "-" }') || true
+    else
+      sleep "$secs"
+    fi
+    gpu=$(nvidia-smi --query-gpu=utilization.gpu,memory.used,power.draw --format=csv,noheader 2>/dev/null | head -1 || true)
+  else
+    sleep "$secs"
+  fi
+  if [[ -n $pid && -r /proc/$pid/stat ]]; then
+    t1=$(awk '{print $14 + $15}' "/proc/$pid/stat")
+    cpu=$(awk -v a="$t0" -v b="$t1" -v s="$secs" -v h="$ticks" 'BEGIN { printf "%.1f", (b - a) / h / s * 100 }')
+    pss=$(awk '/^Pss:/ { printf "%.0f", $2 / 1024 }' "/proc/$pid/smaps_rollup")
+  fi
+  printf '%-8s  CPU %5s%% of one core   RAM %4s MiB   GPU %s   VRAM %s   | card: %s\n' "$label" "$cpu" "$pss" "$sm" "$fb" "${gpu:--}"
+}
+
+measure() {
+  local secs="${1:-15}" backup
+  [[ $secs =~ ^[0-9]+$ && $secs -ge 3 ]] || die "give at least 3 seconds"
+  systemctl --user is-active -q "$unit" || die "the service is not active"
+  [[ $(readlink "$state/background" 2>/dev/null) == *-live.webp ]] || die "the current background does not use the engine; pick a scene, for example: cosmos magnetar"
+  backup=$(mktemp)
+  cp "$config" "$backup"
+  # shellcheck disable=SC2064
+  trap "cp '$backup' '$config'; rm -f '$backup'" EXIT
+  echo "Scene: $(readlink "$state/background" | sed 's|.*/||')"
+  echo "Keep the desktop visible and idle. 3 measurements of $secs s."
+  local q
+  for q in static eco high; do set_key quality "$q"; sample "$q" "$secs"; done
+}
+
+case ${1:-} in
+  star | magnetar | live) choose magnetar ;;
+  blackhole | buraco-negro) choose blackhole ;;
+  helix) choose helix ;;
+  sombrero) choose sombrero ;;
+  text) choose omarchy ;;
+  next) omarchy-theme-bg-next ;;
+  opacity) opacity "${2:-}" "${3:-}" ;;
+  windows) omarchy-hyprland-window-transparency ${2:+"$2"} ;;
+  apps)
+    case ${2:-} in on | off) "$HOME/.local/share/cosmos/apps/cosmos-apps" "$2" ;; *) die "usage: cosmos apps on|off" ;; esac ;;
+  quality)
+    case ${2:-} in high | eco | static) set_key quality "$2" ;; *) die "use high, eco or static" ;; esac ;;
+  set) [[ $# == 3 ]] || die "usage: cosmos set <key> <value>"; set_key "$2" "$3"; [[ $2 != window_* ]] || reload_hyprland ;;
+  config) exec "${EDITOR:-nano}" "$config" ;;
+  event)
+    pid=$(render_pid)
+    [[ -n $pid ]] || die "the engine is not drawing"
+    kill -USR1 "$pid" ;;
+  status)
+    systemctl --user is-active "$unit" | sed 's/^/service=/' || true
+    echo "background=$(readlink "$state/background" 2>/dev/null | sed 's|.*/||' || true)"
+    if [[ -f $status ]]; then cat "$status"; else echo "engine=stopped"; fi ;;
+  measure) measure "${2:-15}" ;;
+  bench) for s in magnetar blackhole helix sombrero; do cosmos-engine --bench 300 --scene "$s" --size "${2:-1920x1080}" 2>/dev/null; done ;;
+  restart) systemctl --user restart "$unit" ;;
+  logs) journalctl --user -u "$unit" -n 50 --no-pager ;;
+  -h | --help | help | "") usage ;;
+  *) usage >&2; exit 2 ;;
+esac

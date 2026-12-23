@@ -1,0 +1,170 @@
+#!/bin/bash
+# Themes the apps Omarchy does not cover: lazygit, lazydocker, cliamp, htop and fzf.
+# Called by the theme-set hook: applies when the theme is Cosmos and undoes everything when it is not.
+#   cosmos-apps on | off | hook <theme> | status
+# Rule: never override a choice of yours. If your config already sets colors, it is left as is.
+set -uo pipefail
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+config="${XDG_CONFIG_HOME:-$HOME/.config}"
+saved="${XDG_STATE_HOME:-$HOME/.local/state}/cosmos"
+open="# cosmos: start (removed on theme change)"
+close="# cosmos: end"
+# Markers written by earlier versions, in Portuguese: still recognized, so upgrading cleans them up.
+legacy_open="# cosmos: início (removido ao trocar de tema)"
+legacy_close="# cosmos: fim"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+note() { [[ ${quiet:-} == 1 ]] || printf '%-11s %s\n' "$1" "$2"; }
+# Replace the content without replacing the file: keeps dotfile symlinks and permissions.
+write() { cat "$1" >"$2" && rm -f "$1"; }
+
+# ---------- lazygit and lazydocker YAML ----------
+yaml_off() {
+  local file="$1" tmp
+  [[ -f $file ]] && grep -qF -e "$open" -e "$legacy_open" "$file" || return 0
+  tmp=$(mktemp) || return 1
+  awk -v a="$open" -v b="$close" -v la="$legacy_open" -v lb="$legacy_close" '
+    index($0, a) || index($0, la) { skip = 1; next }
+    index($0, b) || index($0, lb) { skip = 0; next }
+    !skip' "$file" >"$tmp"
+  write "$tmp" "$file"
+  # The file only existed because of us.
+  if [[ ! -s $file && -e $saved/created-$(basename "$(dirname "$file")") ]]; then rm -f "$file"; fi
+  rm -f "$saved/created-$(basename "$(dirname "$file")")"
+}
+
+yaml_on() {  # yaml_on <app> <file> <snippet>
+  local app="$1" file="$2" part="$3" tmp
+  yaml_off "$file"
+  # gui: on a single line, or already with its own theme:
+  if [[ -f $file ]] && grep -qE '^gui:[[:space:]]*[^[:space:]#]' "$file"; then
+    note "$app" "kept: gui: is on a single line in $file"; return 0
+  fi
+  if [[ -f $file ]] && awk '/^gui:/ { g = 1; next } /^[^ \t#]/ { g = 0 } g && /^[ \t]+theme:/ { f = 1 } END { exit !f }' "$file"; then
+    note "$app" "kept: you already set gui.theme in $file"; return 0
+  fi
+  # Author colors you already set: bring only the theme:
+  local only=''
+  if [[ -f $file ]] && grep -qE '^[[:space:]]+authorColors:' "$file"; then
+    only=$(mktemp); awk '/^authorColors:/ { exit } { print }' "$part" >"$only"; part=$only
+  fi
+  if [[ ! -f $file ]]; then
+    mkdir -p "$(dirname "$file")" "$saved"
+    : >"$file"
+    : >"$saved/created-$app"
+  fi
+  tmp=$(mktemp) || return 1
+  awk -v a="$open" -v b="$close" -v part="$part" '
+    function block(pad,   l) {
+      print pad a
+      while ((getline l < part) > 0) print pad l
+      close(part)
+      print pad b
+    }
+    { line[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) if (line[i] ~ /^gui:/) at = i
+      if (at) {                       # use the indentation your gui: already has
+        pad = "  "
+        for (i = at + 1; i <= NR; i++) {
+          if (line[i] ~ /^[ \t]*(#.*)?$/) continue
+          if (match(line[i], /^[ \t]+/)) pad = substr(line[i], 1, RLENGTH)
+          break
+        }
+        for (i = 1; i <= NR; i++) { print line[i]; if (i == at) block(pad) }
+      } else {
+        for (i = 1; i <= NR; i++) print line[i]
+        print a; print "gui:"
+        while ((getline l < part) > 0) print "  " l
+        print b
+      }
+    }' "$file" >"$tmp"
+  write "$tmp" "$file"
+  [[ -z $only ]] || rm -f "$only"
+  note "$app" "applied"
+}
+
+# ---------- key = value for cliamp and htop ----------
+key_get() { [[ -f $1 ]] && awk -v k="$2" '/^[ \t]*\[/ { exit } $0 ~ "^[ \t]*" k "[ \t]*=" { sub(/^[^=]*=[ \t]*/, ""); print; exit }' "$1"; }
+key_put() {  # key_put <file> <key> <line, or empty to remove>
+  local tmp; tmp=$(mktemp) || return 1
+  awk -v k="$2" -v new="$3" '
+    /^[ \t]*\[/ && !section { if (!done && new != "") { print new; done = 1 } section = 1 }
+    !section && $0 ~ "^[ \t]*" k "[ \t]*=" { if (!done && new != "") print new; done = 1; next }
+    { print }
+    END { if (!done && new != "") print new }' "$1" >"$tmp"
+  write "$tmp" "$1"
+}
+enter() {  # enter <app> <file> <key> <value> <separator>
+  local now; now=$(key_get "$2" "$3")
+  [[ $now == "$4" ]] && return 0
+  mkdir -p "$saved"
+  printf '%s\n' "$now" >"$saved/$1"
+  key_put "$2" "$3" "$3$5$4"
+}
+leave() {  # only undo if the value is still ours
+  [[ -f $saved/$1 ]] || return 0
+  if [[ $(key_get "$2" "$3") == "$4" ]]; then
+    local old; old=$(<"$saved/$1")
+    key_put "$2" "$3" "${old:+$3$5$old}"
+  fi
+  rm -f "$saved/$1"
+}
+
+cliamp_live() { if have cliamp && pgrep -x cliamp >/dev/null; then timeout 2 cliamp theme "$1" >/dev/null 2>&1 || true; fi; }
+
+apps_on() {
+  if have lazygit || [[ -d $config/lazygit ]]; then yaml_on lazygit "$config/lazygit/config.yml" "$here/lazygit.yml"; fi
+  if have lazydocker || [[ -d $config/lazydocker ]]; then yaml_on lazydocker "$config/lazydocker/config.yml" "$here/lazydocker.yml"; fi
+  if have cliamp || [[ -d $config/cliamp ]]; then
+    mkdir -p "$config/cliamp/themes"
+    cp "$here/cliamp.toml" "$config/cliamp/themes/cosmos.toml"
+    if [[ ! -f $config/cliamp/config.toml ]]; then
+      mkdir -p "$saved"
+      : >"$config/cliamp/config.toml"
+      : >"$saved/created-cliamp"
+    fi
+    enter cliamp "$config/cliamp/config.toml" theme '"cosmos"' ' = '
+    cliamp_live cosmos
+    note cliamp "applied"
+  fi
+  # htop only has fixed schemes, painted with the terminal palette. Without htoprc, the default is fine.
+  if [[ -f $config/htop/htoprc ]]; then
+    enter htop "$config/htop/htoprc" color_scheme "$HTOP_SCHEME" '='
+    note htop "applied"
+  elif have htop; then note htop "follows the terminal palette"; fi
+}
+
+apps_off() {
+  yaml_off "$config/lazygit/config.yml"
+  yaml_off "$config/lazydocker/config.yml"
+  if [[ -f $saved/cliamp ]]; then
+    local old; old=$(tr -d "\"'" <"$saved/cliamp")
+    cliamp_live "${old:-default}"
+    leave cliamp "$config/cliamp/config.toml" theme '"cosmos"' ' = '
+  fi
+  rm -f "$config/cliamp/themes/cosmos.toml"
+  # The file only existed because of us.
+  if [[ -e $saved/created-cliamp && ! -s $config/cliamp/config.toml ]]; then rm -f "$config/cliamp/config.toml"; fi
+  rm -f "$saved/created-cliamp"
+  leave htop "$config/htop/htoprc" color_scheme "$HTOP_SCHEME" '='
+  # The fzf variable lives in Hyprland until replaced. If you set your own, it came back on reload.
+  if have hyprctl && [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && ! grep -rqs FZF_DEFAULT_OPTS "$config/hypr"; then
+    hyprctl eval 'hl.env("FZF_DEFAULT_OPTS", "")' >/dev/null 2>&1 || true
+  fi
+  rmdir "$saved" 2>/dev/null || true
+}
+
+HTOP_SCHEME=6   # "Broken Gray": the default, but with numbers readable on black
+
+case ${1:-} in
+  on) apps_on ;;
+  off) quiet=1; apps_off ;;
+  hook)
+    quiet=1
+    # Outside Cosmos, only touch something if we touched it before.
+    if [[ ${2:-} == "cosmos" ]]; then apps_on
+    elif [[ -d $saved || -f $config/cliamp/themes/cosmos.toml ]] || grep -qsF -e "$open" -e "$legacy_open" "$config"/lazy{git,docker}/config.yml; then apps_off; fi ;;
+  *) echo "usage: cosmos-apps on | off | hook <theme>" >&2; exit 2 ;;
+esac

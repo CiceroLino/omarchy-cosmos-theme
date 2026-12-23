@@ -1,0 +1,27 @@
+# Only focus and selection change from the generated default: they become plasma.
+normal-color        = "#E8FAFF"
+normal-fill-alpha   = 0.04
+normal-border       = "#E8FAFF"
+normal-border-width = 1
+normal-border-alpha = 0.4
+
+hover-cursor-color        = "#E8FAFF"
+hover-cursor-fill-alpha   = 0.08
+hover-cursor-border       = "#E8FAFF"
+hover-cursor-border-width = 1
+hover-cursor-border-alpha = 0.25
+
+focus-color        = "#00D9FF"
+focus-fill-alpha   = 0.08
+focus-border       = "#00D9FF"
+focus-border-width = 1
+focus-border-alpha = 0.6
+
+selected-color        = "#00D9FF"
+selected-fill-alpha   = 0.16
+selected-border       = "#00D9FF"
+selected-border-width = 0
+selected-border-alpha = 1.0
+
+pressed-fill-alpha   = 0.22
+selection-fill-alpha = 0.35

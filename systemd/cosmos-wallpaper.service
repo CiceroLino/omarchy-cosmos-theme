@@ -1,0 +1,19 @@
+[Unit]
+Description=Cosmos: live wallpaper for Omarchy
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cosmos-engine --daemon
+ExecReload=/bin/kill -HUP $MAINPID
+# The supervisor stops the renderer, which fades out before exiting.
+KillMode=mixed
+TimeoutStopSec=6
+Restart=on-failure
+RestartSec=2
+Nice=10
+CPUWeight=20
+
+[Install]
+WantedBy=graphical-session.target

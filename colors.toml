@@ -1,0 +1,38 @@
+# Cosmos, derived from Vantablack: black is still the system,
+# the star's blue shows up only where there is focus, selection or meaning.
+mode = "dark"
+
+accent = "#008CFF"      # electric-blue
+selection = "#063049"   # plasma over the void
+muted = "#64839F"
+
+background = "#000000"         # void
+dark_background = "#02060D"    # abyss
+darker_background = "#010307"
+lighter_background = "#051329" # deep-space
+
+foreground = "#E8FAFF"         # core
+dark_foreground = "#46607A"
+light_foreground = "#A8EFFF"   # stellar
+bright_foreground = "#FFFFFF"
+
+# Semantics preserved: error, warning, success and info never get mixed up.
+red = "#FF5C72"
+yellow = "#FFD166"
+orange = "#FF9E64"
+green = "#3DDC97"
+cyan = "#00D9FF"               # plasma
+blue = "#008CFF"
+magenta = "#95A0FF"
+brown = "#8F7565"
+
+bright_red = "#FF8A9A"
+bright_yellow = "#FFE29A"
+bright_green = "#7BEFC0"
+bright_cyan = "#A8EFFF"
+bright_blue = "#5CB8FF"
+bright_magenta = "#BCC4FF"
+
+# plasma → magnetic-blue
+hyprland_active_border = "rgba(00d9ffee) rgba(005dffee) 45deg"
+hyprland_inactive_border = "rgba(12304faa)"
